@@ -28,9 +28,9 @@ import sys
 
 # ---- filled in by the bundler -------------------------------------------------
 _VARIANT = 'read-write'
-_VERSION = '0.87.14'
-_BUILT_FROM = 'c8edc6f3020a'
-_SECTION_SHA256 = 'e009ef42ddf1aac3247e8757718a83a40bbb1a4664e62478cff9b4b228170bbf'
+_VERSION = '0.87.15'
+_BUILT_FROM = '5b7cf23a717b+modified'
+_SECTION_SHA256 = '97d878bfe059e5e2589ed0a83b5780337b206b03339ed0b986400a8b4e97a01f'
 # -------------------------------------------------------------------------------
 
 #: Every embedded module begins with a line that starts exactly like this.
@@ -3326,7 +3326,7 @@ if __name__ == "__main__":
 #| # -----------------------------------------------------------------------
 #| _EMBEDDED_PUBLIC_KEY_B64 = "icsYlNSqhAir5GeHxnuou/czdXc9qnChGSBXBlyexiU="
 #| # Reported by the agent and compared against the manifest. Bump this on
-#| AGENT_VERSION = "0.87.14"
+#| AGENT_VERSION = "0.87.15"
 #| # Where packaged agents push snapshots + fetch manifests / offsets.
 #| _BAKED_PUSH_URL = "https://squadreplay.com"
 #| # How often the background updater checks. 5 min is the production
