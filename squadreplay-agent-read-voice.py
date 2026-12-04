@@ -28,9 +28,9 @@ import sys
 
 # ---- filled in by the bundler -------------------------------------------------
 _VARIANT = 'read-voice'
-_VERSION = '0.87.15'
-_BUILT_FROM = '5b7cf23a717b+modified'
-_SECTION_SHA256 = 'fbcf8bfdb356559c0af02c5694d89fad52b31b4adecb931de674b524125911b0'
+_VERSION = '0.87.16'
+_BUILT_FROM = 'eefae7ba4cfa'
+_SECTION_SHA256 = 'de2136dcea50301aa4099656dc9b8aacac65982d8cd3297bbf0556a831a06252'
 # -------------------------------------------------------------------------------
 
 #: Every embedded module begins with a line that starts exactly like this.
@@ -1628,6 +1628,7 @@ if __name__ == "__main__":
 #|         "weapon": entry.get("weaponClass"),
 #|         "distance": entry.get("distance"),
 #|         "headshot": bool(entry.get("headshot")),
+#|         "hitBone": entry.get("hitBone"),
 #|         "damageType": entry.get("damageType"),
 #|         "killerVehicle": entry.get("killerVehicleClass"),
 #|         "victimVehicle": entry.get("victimVehicleClass"),
@@ -3178,7 +3179,7 @@ if __name__ == "__main__":
 #| # -----------------------------------------------------------------------
 #| _EMBEDDED_PUBLIC_KEY_B64 = "icsYlNSqhAir5GeHxnuou/czdXc9qnChGSBXBlyexiU="
 #| # Reported by the agent and compared against the manifest. Bump this on
-#| AGENT_VERSION = "0.87.15"
+#| AGENT_VERSION = "0.87.16"
 #| # Where packaged agents push snapshots + fetch manifests / offsets.
 #| _BAKED_PUSH_URL = "https://squadreplay.com"
 #| # How often the background updater checks. 5 min is the production
@@ -5353,9 +5354,15 @@ if __name__ == "__main__":
 #| _push_consec_fail = 0
 #| # The wound feed is for the community's own tools on this host: central records wounds from damageEvents already, and
 #| _LOCAL_ONLY_KEYS = ('woundEvents',)
+#| _SEAT_FIELDS = ('vehicleId', 'vehicleClass', 'seatIndex', 'seatSocket')    # sq_reader.SEAT_FIELDS, kept here: the loader must not import the closed payload
 #| def _central_copy(snapshot) -> dict:
 #|     """What central gets of a snapshot: no wound feed, and the kill feed WITHOUT the EOS ids it now carries for the local"""
 #|     out = {k: v for k, v in snapshot.items() if k not in _LOCAL_ONLY_KEYS}
+#|     players = out.get('players')
+#|     if isinstance(players, list) and any(isinstance(p, dict) and 'vehicleId' in p for p in players):
+#|         # Who sits where is already in vehicles[].seats; four more fields on every seated player would only repeat it.
+#|         out['players'] = [{k: v for k, v in p.items() if k not in _SEAT_FIELDS} if isinstance(p, dict) else p
+#|                           for p in players]
 #|     kills = out.get('killEvents')
 #|     if isinstance(kills, list) and kills:
 #|         slim = []
@@ -5403,7 +5410,8 @@ if __name__ == "__main__":
 #|         return True
 #|     pusher._offset_health = offset_health
 #|     pushed = compact
-#|     if any(k in sanitized for k in _LOCAL_ONLY_KEYS) or sanitized.get('killEvents'):
+#|     if any(k in sanitized for k in _LOCAL_ONLY_KEYS) or sanitized.get('killEvents') or any(
+#|             isinstance(p, dict) and 'vehicleId' in p for p in sanitized.get('players') or ()):
 #|         pushed = json.dumps(_central_copy(sanitized), ensure_ascii=False)
 #|     try:
 #|         ok = pusher.push(pushed.encode('utf-8'))
@@ -5429,7 +5437,7 @@ if __name__ == "__main__":
 #|     except Exception:
 #|         logger.exception("position-sample push raised")
 #| def _run_loop(session, *, pusher, mirror, channel, find_pid, sleep=time.sleep, guard=None, events=None,
-#|               watchdog=None) -> None:
+#|               watchdog=None, pos_channel=None) -> None:
 #|     """The open loop. ``session.tick()`` (the closed Squad tick) returns a"""
 #|     last_cycle_ms = None
 #|     while True:
@@ -5473,9 +5481,15 @@ if __name__ == "__main__":
 #|             last_cycle_ms = int(round(cycle_dur * 1000))
 #|             logger.info(tick.summary.format(cycle=cycle_dur))
 #|             wait = max(0.1, tick.interval_s - cycle_dur)
-#|             if tick.sample_positions and pusher is not None:
+#|             if tick.sample_positions and (pusher is not None or pos_channel is not None):
 #|                 for frame_json in session.idle(wait, tick.base_elapsed):
-#|                     _push_position(pusher, frame_json, session.offset_health)
+#|                     if pos_channel is not None:              # the local copy of the 4 Hz positions
+#|                         try:
+#|                             pos_channel.write(frame_json)
+#|                         except OSError as e:
+#|                             logger.warning("local position write failed: %s", e)
+#|                     if pusher is not None:
+#|                         _push_position(pusher, frame_json, session.offset_health)
 #|             else:
 #|                 sleep(wait)
 #|         except KeyboardInterrupt:
@@ -5549,6 +5563,7 @@ if __name__ == "__main__":
 #|         ('--log-level', dict(type=str_, default='INFO', choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'], help='Logging verbosity')),
 #|         ('--log-file', dict(type=str_, help='Also write the log to this file')),
 #|         ('--no-mmap', dict(action='store_true', help='No shared-memory copy, JSON file only')),
+#|         ('--no-local-positions', dict(action='store_true', help='Do not write the 4 Hz position frames next to the snapshot (squad_live_positions.json/.mmap)')),
 #|         ('--mmap-capacity', dict(type=int_, default=DEFAULT_CAPACITY, help='Shared-memory size in bytes (grows on overflow)')),
 #|         ('--local-db', dict(type=str_, default='player-stats.sqlite', metavar='PATH', help='Local SQLite copy of the match stats')),
 #|         ('--no-local-db', dict(action='store_true', help='Do not keep the local player-stats.sqlite')),
@@ -5800,6 +5815,12 @@ if __name__ == "__main__":
 #|     # Shared-memory channel: readers (HTTP server) mmap this file, so every
 #|     channel = _LocalChannel(args.output, use_mmap=not args.no_mmap,
 #|                             capacity=args.mmap_capacity)
+#|     # The 4 Hz position frames, for local tools: squad_live_positions.json/.mmap next to the snapshot. The snapshot
+#|     pos_channel = None
+#|     if not args.no_local_positions:
+#|         out_path = Path(args.output)
+#|         pos_channel = _LocalChannel(out_path.with_name(out_path.stem + '_positions' + out_path.suffix),
+#|                                     use_mmap=not args.no_mmap, capacity=1 << 20)
 #|     # Local player-stats.sqlite: every snapshot pushed below is also folded
 #|     local_mirror = None
 #|     if not args.no_local_db:
@@ -5824,7 +5845,7 @@ if __name__ == "__main__":
 #|     _run_loop(session, pusher=pusher, mirror=local_mirror, channel=channel,
 #|               find_pid=lambda: wait_for_squad_pid(reader_config),
 #|               guard=None if args.pid is not None else instance_guard,
-#|               events=event_log, watchdog=watchdog)
+#|               events=event_log, watchdog=watchdog, pos_channel=pos_channel)
 #| def _dump_crash_log(exc: BaseException) -> str | None:
 #|     """Write a per-crash forensic log so post-mortem doesn't depend on"""
 #|     try:
