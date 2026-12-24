@@ -28,9 +28,9 @@ import sys
 
 # ---- filled in by the bundler -------------------------------------------------
 _VARIANT = 'read-write-voice'
-_VERSION = '0.87.17'
-_BUILT_FROM = 'ce252736dbdf+modified'
-_SECTION_SHA256 = 'c34729c581d3060f18923360eacc40b2acdaf86965ead37583fa292f2d7ddabf'
+_VERSION = '0.87.19'
+_BUILT_FROM = '0d2ad5602a03+modified'
+_SECTION_SHA256 = 'c884808fbb5c04fdffb1c081766106bbdbb37729bb99c6b6e8ffa3a607f34383'
 # -------------------------------------------------------------------------------
 
 #: Every embedded module begins with a line that starts exactly like this.
@@ -3331,7 +3331,7 @@ if __name__ == "__main__":
 #| # -----------------------------------------------------------------------
 #| _EMBEDDED_PUBLIC_KEY_B64 = "icsYlNSqhAir5GeHxnuou/czdXc9qnChGSBXBlyexiU="
 #| # Reported by the agent and compared against the manifest. Bump this on
-#| AGENT_VERSION = "0.87.17"
+#| AGENT_VERSION = "0.87.19"
 #| # Where packaged agents push snapshots + fetch manifests / offsets.
 #| _BAKED_PUSH_URL = "https://squadreplay.com"
 #| # How often the background updater checks. 5 min is the production
@@ -5572,12 +5572,37 @@ if __name__ == "__main__":
 #|         block['cycleMs'] = cycle_ms
 #|     except Exception:                                   # noqa: BLE001
 #|         pass
+#| def _local_objectives(snapshot: dict) -> dict:
+#|     zones = snapshot.get('captureZones')
+#|     if not isinstance(zones, list):
+#|         return {}
+#|     main_bases = {}
+#|     for zone in zones:
+#|         if not isinstance(zone, dict):
+#|             continue
+#|         outer = str(zone.get('outerName') or '')
+#|         if 'Team1Main' in outer:
+#|             team = 1
+#|         elif 'Team2Main' in outer:
+#|             team = 2
+#|         else:
+#|             continue
+#|         position = zone.get('position')
+#|         if isinstance(position, dict) and position.get('x') is not None and position.get('y') is not None:
+#|             main_bases.setdefault(team, {**zone, 'teamId': team})
+#|     return {'captureZones': zones, 'mainBases': list(main_bases.values())}
 #| def _publish(snapshot, *, pusher, mirror, channel, offset_health, events=None) -> bool:
 #|     """The one place a tick's snapshot leaves the process: the local player-stats"""
 #|     global _push_consec_fail
-#|     # Sanitize once; every output reuses the same text.
+#|     # Positions sampled while the snapshot was being read: for central, which records them; the local copies have the
+#|     trail = snapshot.get('posTrail')
+#|     if trail is not None:
+#|         snapshot = {k: v for k, v in snapshot.items() if k != 'posTrail'}
+#|     # Sanitize once; only the local copy adds the main-base index.
 #|     sanitized = sanitize_nan(snapshot)
-#|     compact = json.dumps(sanitized, ensure_ascii=False)
+#|     objectives = _local_objectives(sanitized) if channel is not None else {}
+#|     local = {**sanitized, **objectives} if objectives else sanitized
+#|     compact = json.dumps(local, ensure_ascii=False)
 #|     if events is not None:
 #|         events.observe(sanitized)                        # never raises
 #|     # Whatever the mirror does, the bytes pushed to central are already fixed.
@@ -5592,9 +5617,13 @@ if __name__ == "__main__":
 #|         return True
 #|     pusher._offset_health = offset_health
 #|     pushed = compact
-#|     if any(k in sanitized for k in _LOCAL_ONLY_KEYS) or sanitized.get('killEvents') or any(
+#|     if trail:
+#|         pushed = json.dumps({**_central_copy(sanitized), 'posTrail': trail}, ensure_ascii=False)
+#|     elif any(k in sanitized for k in _LOCAL_ONLY_KEYS) or sanitized.get('killEvents') or any(
 #|             isinstance(p, dict) and 'vehicleId' in p for p in sanitized.get('players') or ()):
 #|         pushed = json.dumps(_central_copy(sanitized), ensure_ascii=False)
+#|     elif objectives:
+#|         pushed = json.dumps(sanitized, ensure_ascii=False)
 #|     try:
 #|         ok = pusher.push(pushed.encode('utf-8'))
 #|     except Exception:
@@ -5664,10 +5693,21 @@ if __name__ == "__main__":
 #|             logger.info(tick.summary.format(cycle=cycle_dur))
 #|             wait = max(0.1, tick.interval_s - cycle_dur)
 #|             if tick.sample_positions and (pusher is not None or pos_channel is not None):
+#|                 # Reuse the full tick's objective readings for the faster local frames.
+#|                 objectives = {}
+#|                 if pos_channel is not None:
+#|                     zones = sanitize_nan(tick.snapshot.get('captureZones'))
+#|                     objectives = _local_objectives({'captureZones': zones})
 #|                 for frame_json in session.idle(wait, tick.base_elapsed):
-#|                     if pos_channel is not None:              # the local copy of the 4 Hz positions
+#|                     if pos_channel is not None:              # the local copy of the positions
 #|                         try:
-#|                             pos_channel.write(frame_json)
+#|                             local_frame = frame_json
+#|                             if objectives or '"more":' in frame_json:
+#|                                 # One frame per file: the partial samples since the last one are central's.
+#|                                 one = {k: v for k, v in json.loads(frame_json).items() if k != 'more'}
+#|                                 local_frame = json.dumps({**one, **objectives},
+#|                                                          ensure_ascii=False, separators=(',', ':'))
+#|                             pos_channel.write(local_frame)
 #|                         except OSError as e:
 #|                             logger.warning("local position write failed: %s", e)
 #|                     if pusher is not None:
