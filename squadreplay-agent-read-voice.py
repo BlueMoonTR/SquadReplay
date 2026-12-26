@@ -28,9 +28,9 @@ import sys
 
 # ---- filled in by the bundler -------------------------------------------------
 _VARIANT = 'read-voice'
-_VERSION = '0.87.21'
-_BUILT_FROM = '0d2ad5602a03+modified'
-_SECTION_SHA256 = '4e34a7aa6a128efac2d902b316e4bd2ccbc1ae066f518f985989c92aaeb63705'
+_VERSION = '0.87.22'
+_BUILT_FROM = '195e20e01739'
+_SECTION_SHA256 = '8428687da20022862c0f96441def5c51b278af0b004a947fa5e929fbffbb3729'
 # -------------------------------------------------------------------------------
 
 #: Every embedded module begins with a line that starts exactly like this.
@@ -1799,7 +1799,7 @@ if __name__ == "__main__":
 #| from pathlib import Path
 #| from typing import Any
 #| DEFAULT_FILENAME = "player-stats.sqlite"
-#| SCHEMA_VERSION = 4   # 2: voice_*_s, 3: sl_squad_objective, 4: sl_squad_breakdown
+#| SCHEMA_VERSION = 5   # 2: voice_*_s, 3: sl_squad_objective, 4: sl_squad_breakdown, 5: late_switch
 #| # Column order of each table after its match_id -- the same order as
 #| MATCH_PLAYER = (
 #|     ("eos_id", "TEXT NOT NULL"),
@@ -1862,6 +1862,9 @@ if __name__ == "__main__":
 #|     ("sl_squad_objective", "REAL"),
 #|     # {squad name: seconds as its SL}, JSON text
 #|     ("sl_squad_breakdown", "TEXT"),
+#|     # crossed to the winner in the last minutes: own | moved | rejoined | unknown (NULL: he did not)
+#|     ("late_switch", "TEXT"),
+#|     ("late_switch_left_s", "INTEGER"),
 #| )
 #| KILL_EVENT = (
 #|     ("t_seconds", "INTEGER"),
@@ -3179,7 +3182,7 @@ if __name__ == "__main__":
 #| # -----------------------------------------------------------------------
 #| _EMBEDDED_PUBLIC_KEY_B64 = "icsYlNSqhAir5GeHxnuou/czdXc9qnChGSBXBlyexiU="
 #| # Reported by the agent and compared against the manifest. Bump this on
-#| AGENT_VERSION = "0.87.21"
+#| AGENT_VERSION = "0.87.22"
 #| # Where packaged agents push snapshots + fetch manifests / offsets.
 #| _BAKED_PUSH_URL = "https://squadreplay.com"
 #| # How often the background updater checks. 5 min is the production
