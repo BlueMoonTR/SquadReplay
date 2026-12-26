@@ -28,9 +28,9 @@ import sys
 
 # ---- filled in by the bundler -------------------------------------------------
 _VARIANT = 'read-write-voice'
-_VERSION = '0.87.22'
-_BUILT_FROM = '195e20e01739'
-_SECTION_SHA256 = '06540fee1c8552c4c1c7d7ca3a2c88619720b0d327ae8b0cbea5a241fde1891d'
+_VERSION = '0.87.23'
+_BUILT_FROM = 'a03f0d4fb7f8'
+_SECTION_SHA256 = '4aa9c552bf24e046804b7d62cd080b6ee2b2d4a66c65b7b99dad1cddab61764e'
 # -------------------------------------------------------------------------------
 
 #: Every embedded module begins with a line that starts exactly like this.
@@ -1803,7 +1803,7 @@ if __name__ == "__main__":
 #| from pathlib import Path
 #| from typing import Any
 #| DEFAULT_FILENAME = "player-stats.sqlite"
-#| SCHEMA_VERSION = 5   # 2: voice_*_s, 3: sl_squad_objective, 4: sl_squad_breakdown, 5: late_switch
+#| SCHEMA_VERSION = 6   # 2: voice_*_s, 3: sl_squad_objective, 4: sl_squad_breakdown, 5: late_switch, 6: damage_dealt .. party
 #| # Column order of each table after its match_id -- the same order as
 #| MATCH_PLAYER = (
 #|     ("eos_id", "TEXT NOT NULL"),
@@ -1869,6 +1869,11 @@ if __name__ == "__main__":
 #|     # crossed to the winner in the last minutes: own | moved | rejoined | unknown (NULL: he did not)
 #|     ("late_switch", "TEXT"),
 #|     ("late_switch_left_s", "INTEGER"),
+#|     # the game's own combat counters (NULL: not reported) and who came together (one number = one party)
+#|     ("damage_dealt", "INTEGER"),
+#|     ("suppression_dealt", "INTEGER"),
+#|     ("suppression_taken", "INTEGER"),
+#|     ("party", "INTEGER"),
 #| )
 #| KILL_EVENT = (
 #|     ("t_seconds", "INTEGER"),
@@ -3334,7 +3339,7 @@ if __name__ == "__main__":
 #| # -----------------------------------------------------------------------
 #| _EMBEDDED_PUBLIC_KEY_B64 = "icsYlNSqhAir5GeHxnuou/czdXc9qnChGSBXBlyexiU="
 #| # Reported by the agent and compared against the manifest. Bump this on
-#| AGENT_VERSION = "0.87.22"
+#| AGENT_VERSION = "0.87.23"
 #| # Where packaged agents push snapshots + fetch manifests / offsets.
 #| _BAKED_PUSH_URL = "https://squadreplay.com"
 #| # How often the background updater checks. 5 min is the production
@@ -3655,6 +3660,7 @@ if __name__ == "__main__":
 #|         return self._t
 #|     def tracks(self):
 #|         return [self._t]
+#| OVER_MAX_S = 900.0     # the longest end screen counted (post_match.MOST_S)
 #| STALL_S = 3.0          # GameState.ElapsedTime moves every second during a match
 #| REFIND_MIN_S = 15.0
 #| REFIND_MAX_S = 30.0
@@ -3666,6 +3672,7 @@ if __name__ == "__main__":
 #|         self.smap.refresh(reader)
 #|         # GameState.ElapsedTime is whole seconds (int32); a frame's time is
 #|         self._elapsed = 0.0
+#|         self._over = False
 #|         self._t0 = time.monotonic()
 #|         self._next_find = 0.0                 # clock watchdog (clock_tick)
 #|         self._find_every = REFIND_MIN_S
@@ -3694,7 +3701,8 @@ if __name__ == "__main__":
 #|             self._elapsed = e
 #|             self._t0 = time.monotonic()
 #|     def _now(self) -> float:
-#|         return self._elapsed + min(max(time.monotonic() - self._t0, 0.0), 0.999)
+#|         since = max(time.monotonic() - self._t0, 0.0)
+#|         return self._elapsed + min(since, OVER_MAX_S if self._over else 0.999)
 #|     def stop(self):
 #|         """End the background loops (the clock poll and the idle sweep)."""
 #|         self._stop.set()
@@ -3707,7 +3715,10 @@ if __name__ == "__main__":
 #|             self._stop.wait(0.1)              # the fraction is off by at most this
 #|     def clock_tick(self, now: float):
 #|         """Read the game clock once; when it has not moved for STALL_S,"""
-#|         self._set_elapsed(float(self.reader.read_game_info().get("elapsedTime") or 0.0))
+#|         info = self.reader.read_game_info()
+#|         # On the end screen the game's clock stands still while people talk on: count the seconds since it stopped.
+#|         self._over = info.get("matchState") in ("WaitingPostMatch", "EndMatch")
+#|         self._set_elapsed(float(info.get("elapsedTime") or 0.0))
 #|         if now - self._t0 < STALL_S or now < self._next_find:
 #|             return
 #|         # As the agent's loop does at a map change: the cached PersistentLevel

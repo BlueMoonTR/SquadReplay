@@ -28,9 +28,9 @@ import sys
 
 # ---- filled in by the bundler -------------------------------------------------
 _VARIANT = 'read'
-_VERSION = '0.87.22'
-_BUILT_FROM = '195e20e01739'
-_SECTION_SHA256 = '2f58279bafb92ba6217b81e7b538b71184d96692e1f3ba971f53e10fe6c1473d'
+_VERSION = '0.87.23'
+_BUILT_FROM = 'a03f0d4fb7f8'
+_SECTION_SHA256 = 'adc00e6a9bb54e62f946cbd34f2d5b78ac07b750586aa7c28c8593bf80ce9cf7'
 # -------------------------------------------------------------------------------
 
 #: Every embedded module begins with a line that starts exactly like this.
@@ -1795,7 +1795,7 @@ if __name__ == "__main__":
 #| from pathlib import Path
 #| from typing import Any
 #| DEFAULT_FILENAME = "player-stats.sqlite"
-#| SCHEMA_VERSION = 5   # 2: voice_*_s, 3: sl_squad_objective, 4: sl_squad_breakdown, 5: late_switch
+#| SCHEMA_VERSION = 6   # 2: voice_*_s, 3: sl_squad_objective, 4: sl_squad_breakdown, 5: late_switch, 6: damage_dealt .. party
 #| # Column order of each table after its match_id -- the same order as
 #| MATCH_PLAYER = (
 #|     ("eos_id", "TEXT NOT NULL"),
@@ -1861,6 +1861,11 @@ if __name__ == "__main__":
 #|     # crossed to the winner in the last minutes: own | moved | rejoined | unknown (NULL: he did not)
 #|     ("late_switch", "TEXT"),
 #|     ("late_switch_left_s", "INTEGER"),
+#|     # the game's own combat counters (NULL: not reported) and who came together (one number = one party)
+#|     ("damage_dealt", "INTEGER"),
+#|     ("suppression_dealt", "INTEGER"),
+#|     ("suppression_taken", "INTEGER"),
+#|     ("party", "INTEGER"),
 #| )
 #| KILL_EVENT = (
 #|     ("t_seconds", "INTEGER"),
@@ -3178,7 +3183,7 @@ if __name__ == "__main__":
 #| # -----------------------------------------------------------------------
 #| _EMBEDDED_PUBLIC_KEY_B64 = "icsYlNSqhAir5GeHxnuou/czdXc9qnChGSBXBlyexiU="
 #| # Reported by the agent and compared against the manifest. Bump this on
-#| AGENT_VERSION = "0.87.22"
+#| AGENT_VERSION = "0.87.23"
 #| # Where packaged agents push snapshots + fetch manifests / offsets.
 #| _BAKED_PUSH_URL = "https://squadreplay.com"
 #| # How often the background updater checks. 5 min is the production
