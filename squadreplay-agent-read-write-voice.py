@@ -28,9 +28,9 @@ import sys
 
 # ---- filled in by the bundler -------------------------------------------------
 _VARIANT = 'read-write-voice'
-_VERSION = '0.87.29'
-_BUILT_FROM = 'a0cadb8b776c+modified'
-_SECTION_SHA256 = '3450c4ece66df3d1bbe452e76da9870711c72f144920f9dab99ca53ede0e749a'
+_VERSION = '0.87.30'
+_BUILT_FROM = 'd218739ee3fb'
+_SECTION_SHA256 = 'c946b0477223c387611560a563154039a56f8f1ccea1e0ade348772d2df7d2db'
 # -------------------------------------------------------------------------------
 
 #: Every embedded module begins with a line that starts exactly like this.
@@ -2109,6 +2109,7 @@ if __name__ == "__main__":
 #| from __future__ import annotations
 #| import hashlib
 #| import logging
+#| import os
 #| import re
 #| import time
 #| from datetime import datetime, timedelta, timezone
@@ -2149,7 +2150,30 @@ if __name__ == "__main__":
 #|         self._pre_since: float | None = None
 #|         self._last_flush = 0.0
 #|         self._errors = 0
+#|         # What status() reports.
+#|         self._off_reason = ""        # payload (no match_stats) | file (cannot be opened)
+#|         self._failing = False        # an error since the last good write
+#|         self._matches = 0
+#|         self._last_write: float | None = None
+#|         self._inode: int | None = None
 #|     # -- public ----------------------------------------------------------
+#|     def status(self) -> str:
+#|         """How the file is doing, as the header the pusher sends (X-Local-Stats): central shows it to the"""
+#|         try:
+#|             state = "off" if self._off else "failing" if self._failing else "on" if self._conn else "starting"
+#|             parts = [f"state={state}"]
+#|             if self._off_reason:
+#|                 parts.append(f"reason={self._off_reason}")
+#|             parts += [f"matches={self._matches}", f"errors={self._errors}", f"open={int(self._acc is not None)}"]
+#|             if self._last_write is not None:
+#|                 parts.append(f"age={max(0, int(self._clock() - self._last_write))}")
+#|             try:
+#|                 parts.append(f"bytes={self._path.stat().st_size}")
+#|             except OSError:
+#|                 pass
+#|             return ",".join(parts)
+#|         except Exception:  # noqa: BLE001
+#|             return ""
 #|     def observe(self, snapshot: dict[str, Any]) -> None:
 #|         """Fold one snapshot in; never raises."""
 #|         if self._off:
@@ -2160,6 +2184,7 @@ if __name__ == "__main__":
 #|             self._observe(snapshot)
 #|         except Exception:  # noqa: BLE001 -- the mirror must not stop the agent
 #|             self._errors += 1
+#|             self._failing = True
 #|             if self._errors in (1, 10) or self._errors % 100 == 0:
 #|                 logger.exception("local stats mirror: snapshot not recorded (%d)",
 #|                                  self._errors)
@@ -2186,19 +2211,37 @@ if __name__ == "__main__":
 #|         except ImportError:
 #|             logger.info("local stats mirror off: this read payload has no "
 #|                         "match_stats (player-stats.sqlite not updated)")
-#|             self._off = True
+#|             self._off, self._off_reason = True, "payload"
 #|             return False
 #|         try:
 #|             conn = local_db.open_db(self._path)
 #|         except Exception as exc:  # noqa: BLE001
 #|             logger.warning("local stats mirror off: cannot open %s (%s)",
 #|                            self._path, exc)
-#|             self._off = True
+#|             self._off, self._off_reason = True, "file"
 #|             return False
 #|         self._ms = match_stats
-#|         self._conn = conn
+#|         self._use(conn)
 #|         logger.info("local stats mirror -> %s", self._path)
 #|         return True
+#|     def _use(self, conn) -> None:
+#|         self._conn = conn
+#|         self._inode = os.stat(self._path).st_ino
+#|         self._matches = conn.execute("SELECT count(*) FROM match").fetchone()[0]
+#|     def _reopen_if_replaced(self) -> None:
+#|         """The file was deleted, moved or put back from a copy while the agent runs: SQLite would go on writing"""
+#|         try:
+#|             if os.stat(self._path).st_ino == self._inode:
+#|                 return
+#|         except FileNotFoundError:
+#|             pass
+#|         logger.warning("local stats mirror: %s was removed or replaced; opening it again", self._path)
+#|         old, self._conn = self._conn, None
+#|         try:
+#|             old.close()
+#|         except Exception:  # noqa: BLE001
+#|             pass
+#|         self._use(local_db.open_db(self._path))
 #|     def _resume(self) -> None:
 #|         """Pick up the match an earlier run of the agent saved."""
 #|         self._resume_checked = True
@@ -2262,6 +2305,7 @@ if __name__ == "__main__":
 #|             result = self._acc.finalize()
 #|         except ValueError:                        # nothing folded in yet
 #|             return
+#|         self._reopen_if_replaced()
 #|         now = self._clock()
 #|         duration = result["match"]["duration_s"] or 0
 #|         state = None if complete else {
@@ -2286,7 +2330,9 @@ if __name__ == "__main__":
 #|         took = time.monotonic() - t0
 #|         if took > 1.0:
 #|             logger.warning("local stats mirror: flush took %.1fs", took)
-#|         self._last_flush = now
+#|         self._last_flush = self._last_write = now
+#|         self._failing = False
+#|         self._matches = self._conn.execute("SELECT count(*) FROM match").fetchone()[0]
 #|     def _finish(self) -> None:
 #|         self._flush(complete=True)
 #|         if complete_id := self._match_id:
@@ -3339,7 +3385,7 @@ if __name__ == "__main__":
 #| # -----------------------------------------------------------------------
 #| _EMBEDDED_PUBLIC_KEY_B64 = "icsYlNSqhAir5GeHxnuou/czdXc9qnChGSBXBlyexiU="
 #| # Reported by the agent and compared against the manifest. Bump this on
-#| AGENT_VERSION = "0.87.29"
+#| AGENT_VERSION = "0.87.30"
 #| # Where packaged agents push snapshots + fetch manifests / offsets.
 #| _BAKED_PUSH_URL = "https://squadreplay.com"
 #| # How often the background updater checks. 5 min is the production
@@ -5066,6 +5112,8 @@ if __name__ == "__main__":
 #|         self._last_error_repr: str | None = None
 #|         # Threaded in from SquadMemoryReader._offset_health by the caller
 #|         self._offset_health: dict = {'healed': 0, 'warnings': 0}
+#|         # How the community's own player-stats.sqlite is doing (LocalMirror.status), set by _publish.
+#|         self._local_stats: str = ''
 #|         # Persistent HTTPS connection pool. Without this, every push went
 #|         import urllib3 as _urllib3
 #|         from urllib.parse import urlparse as _urlparse
@@ -5146,6 +5194,7 @@ if __name__ == "__main__":
 #|                     ),
 #|                     # Which variant this is (read / read,write) -- the
 #|                     "X-Agent-Capabilities": _caps,
+#|                     "X-Local-Stats": self._local_stats,
 #|                 },
 #|                 preload_content=False,
 #|             )
@@ -5630,6 +5679,7 @@ if __name__ == "__main__":
 #|     if pusher is None:
 #|         return True
 #|     pusher._offset_health = offset_health
+#|     pusher._local_stats = mirror.status() if mirror is not None else 'state=disabled'
 #|     pushed = compact
 #|     if trail:
 #|         pushed = json.dumps({**_central_copy(sanitized), 'posTrail': trail}, ensure_ascii=False)
