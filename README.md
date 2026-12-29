@@ -156,7 +156,7 @@ they are computed by the same code from the same snapshots:
 
 - `match` — layer, mode, factions, tickets, winner, duration;
   `complete = 1` once the match's end was seen
-- `player` — EOS ID, last name, clan tag
+- `player` — EOS ID, SteamID64, last name, clan tag
 - `match_player` — per player per match: kills, deaths, wounds, teamkills,
   vehicle kills and the infantry / vehicle split of each, revives, heals,
   scores, time played / as squad leader / fireteam leader / commander / in a
@@ -172,9 +172,17 @@ they are computed by the same code from the same snapshots:
 - `kill_event` — every kill: killer, victim, weapon, distance, vehicles
 - `vehicle_session` — who sat in which vehicle seat, for how long
 
+The matches your server played before this file existed are added once, from
+the central statistics (a few minutes after the first start, a few hundred MB
+for a server with thousands of matches; skipped while less than 3 GB is free).
+Matches already in the file are never touched. The agent also tells central
+whether the file is being written: a state, the number of matches, its size
+and the time of the last write — nothing of its content.
+
 A running match is written once a minute and finalised when it ends; a
-restart of the agent resumes it. ELO is not in it (it is computed centrally)
-and neither are SteamIDs (they come from RCON, on the central side).
+restart of the agent resumes it. ELO is not in it (it is computed centrally).
+The game's memory holds no SteamIDs: they come from the central side (RCON),
+once a day, for players who have played on your server.
 
 ```sh
 sqlite3 player-stats.sqlite \

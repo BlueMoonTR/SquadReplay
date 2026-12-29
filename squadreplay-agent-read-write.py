@@ -28,9 +28,9 @@ import sys
 
 # ---- filled in by the bundler -------------------------------------------------
 _VARIANT = 'read-write'
-_VERSION = '0.87.30'
-_BUILT_FROM = 'd218739ee3fb'
-_SECTION_SHA256 = '6d3980fb40800f668a5d76f37a2aabda0574aed17554648b6c253a3642cc78c5'
+_VERSION = '0.87.31'
+_BUILT_FROM = '01b93acd1943'
+_SECTION_SHA256 = 'ba297805f4a53c659343f12ee6c0adef2563e50ad4170f07902ddbd720fe8bf8'
 # -------------------------------------------------------------------------------
 
 #: Every embedded module begins with a line that starts exactly like this.
@@ -1790,6 +1790,156 @@ if __name__ == "__main__":
 #|         finally:
 #|             os.close(fd)
 #|         return len(out)
+#| ===== module: agent.history_sync =====
+#| """agent/history_sync.py -- once, the matches from before player-stats.sqlite existed."""
+#| from __future__ import annotations
+#| import base64
+#| import json
+#| import logging
+#| import secrets
+#| import shutil
+#| import threading
+#| import time
+#| import urllib.error
+#| import urllib.request
+#| import zlib
+#| from datetime import datetime, timezone
+#| from pathlib import Path
+#| from typing import Any, Callable
+#| from agent import local_db
+#| from ingest import protocol as ingest_protocol
+#| from ingest.crypto import CryptoError, EncryptedEnvelope
+#| from ingest.offsets import open_response_envelope
+#| logger = logging.getLogger("squad_replay")
+#| START_AFTER_S = 120.0            # let the agent settle first
+#| PAGE = 5                         # matches per request (central's own limit is 10)
+#| PAUSE_S = 2.0
+#| RETRY_AFTER_S = 900.0
+#| STEAM_IDS_EVERY_S = 86400.0
+#| MIN_FREE_BYTES = 3 * 1024 ** 3   # a history is a few hundred MB; never fill somebody's disk
+#| SAME_START_S = 120.0
+#| MAX_ANSWER_BYTES = 32 * 1024 * 1024
+#| MAX_UNPACKED_BYTES = 256 * 1024 * 1024
+#| _DONE_KEY = "history_synced_at"
+#| class HistoryError(Exception):
+#|     """This round did not work; the next one tries again."""
+#| def _b64(s: str) -> bytes:
+#|     return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+#| def fetch(base_url: str, agent_id: str, agent_secret: bytes, ask: dict[str, Any], timeout: float = 60.0) -> dict:
+#|     """One encrypted question to central's /agent/history, and its answer."""
+#|     seq, ts = secrets.randbits(31), int(time.time())
+#|     body = ingest_protocol.encode_envelope(agent_id=agent_id, seq=seq, agent_secret=agent_secret,
+#|                                            snapshot_json=json.dumps({"want": "history", **ask}).encode("utf-8"), ts=ts)
+#|     req = urllib.request.Request(base_url.rstrip("/") + "/agent/history", data=body, method="POST",
+#|                                  headers={"Content-Type": "application/json", "User-Agent": "SquadReplay/1.0"})
+#|     try:
+#|         with urllib.request.urlopen(req, timeout=timeout) as resp:
+#|             raw = resp.read(MAX_ANSWER_BYTES + 1)
+#|         if len(raw) > MAX_ANSWER_BYTES:
+#|             raise HistoryError("answer too large")
+#|         doc = json.loads(raw)
+#|         packed = open_response_envelope(agent_secret, EncryptedEnvelope(nonce=_b64(doc["nonce"]), ciphertext=_b64(doc["ciphertext"])),
+#|                                         agent_id=agent_id, seq=seq, ts=ts)
+#|         unpack = zlib.decompressobj()
+#|         plain = unpack.decompress(packed, MAX_UNPACKED_BYTES)
+#|         if unpack.unconsumed_tail:
+#|             raise HistoryError("answer too large")
+#|         answer = json.loads(plain)
+#|     except urllib.error.HTTPError as e:
+#|         raise HistoryError(f"HTTP {e.code}") from e
+#|     except (OSError, ValueError, KeyError, TypeError, zlib.error, CryptoError) as e:
+#|         raise HistoryError(str(e) or type(e).__name__) from e
+#|     if not isinstance(answer, dict):
+#|         raise HistoryError("not an object")
+#|     return answer
+#| def missing(have: list[tuple], offered: list[dict]) -> list[str]:
+#|     """The offered matches the file does not have. ``have``: (match_id, started_at ISO, layer). The same match can"""
+#|     ids = {h[0] for h in have}
+#|     starts: dict[str, list[float]] = {}
+#|     for _id, started, layer in have:
+#|         try:
+#|             starts.setdefault(layer or "", []).append(datetime.fromisoformat(started).timestamp())
+#|         except (TypeError, ValueError):
+#|             continue
+#|     return [m["id"] for m in offered
+#|             if m["id"] not in ids and not any(abs(t - m["t"]) <= SAME_START_S for t in starts.get(m.get("layer") or "", ()))]
+#| class HistorySync:
+#|     """``start()`` and forget. Never raises into the agent."""
+#|     def __init__(self, path: str | Path, *, server_id: str, ask: Callable[[dict], dict],
+#|                  sleep: Callable[[float], Any] | None = None):
+#|         self._path, self._server_id, self._ask = Path(path), server_id, ask
+#|         self._stop = threading.Event()
+#|         self._sleep = sleep or self._stop.wait
+#|         self.progress: tuple[int, int] | None = None      # (added, to add) while it runs
+#|     def start(self) -> None:
+#|         threading.Thread(target=self._run, name="history-sync", daemon=True).start()
+#|     def stop(self) -> None:
+#|         self._stop.set()
+#|     def _run(self) -> None:
+#|         self._sleep(START_AFTER_S)
+#|         said = ""
+#|         while not self._stop.is_set():
+#|             try:
+#|                 if self.sync_once():
+#|                     self.fill_steam_ids()
+#|                     problem = said = ""
+#|                     self.progress = None
+#|                     self._sleep(STEAM_IDS_EVERY_S)
+#|                     continue
+#|                 problem = ""
+#|             except Exception as e:  # noqa: BLE001 -- the history must not disturb the agent
+#|                 problem = str(e) or type(e).__name__
+#|             finally:
+#|                 self.progress = None
+#|             if problem and problem != said:
+#|                 logger.warning("local stats history: not finished (%s); trying again every %d min", problem, RETRY_AFTER_S // 60)
+#|                 said = problem
+#|             self._sleep(RETRY_AFTER_S)
+#|     def fill_steam_ids(self) -> int:
+#|         """Write the SteamID64 of every player on file whom central knows. Returns how many changed."""
+#|         pairs = [(str(steam), eos) for eos, steam in self._ask({"op": "steam_ids"}).get("players") or []]
+#|         conn = local_db.open_db(self._path)
+#|         try:
+#|             changed = 0
+#|             for i in range(0, len(pairs), 2000):             # short transactions: the running match writes too
+#|                 with conn:
+#|                     changed += conn.executemany("UPDATE player SET steam_id = ? WHERE eos_id = ? AND steam_id IS NOT ?",
+#|                                                 [(steam, eos, steam) for steam, eos in pairs[i:i + 2000]]).rowcount
+#|         finally:
+#|             conn.close()
+#|         if changed:
+#|             logger.info("local stats: SteamID64 written for %d players", changed)
+#|         return changed
+#|     def sync_once(self) -> bool:
+#|         """One pass; True when the file is complete (now, or since an earlier run)."""
+#|         conn = local_db.open_db(self._path)
+#|         try:
+#|             if conn.execute("SELECT 1 FROM meta WHERE key = ?", (_DONE_KEY,)).fetchone():
+#|                 return True
+#|             offered = self._ask({"op": "list"}).get("matches")
+#|             if not isinstance(offered, list):
+#|                 raise HistoryError("no list")
+#|             todo = missing(conn.execute("SELECT match_id, started_at, layer FROM match").fetchall(), offered)
+#|             if todo:
+#|                 logger.info("local stats history: %d older matches to fetch from central", len(todo))
+#|             added = 0
+#|             for i in range(0, len(todo), PAGE):
+#|                 if self._stop.is_set():
+#|                     return False
+#|                 if shutil.disk_usage(self._path.parent).free < MIN_FREE_BYTES:
+#|                     raise HistoryError("less than 3 GB free on this disk")
+#|                 self.progress = (added, len(todo))
+#|                 answer = self._ask({"op": "matches", "ids": todo[i:i + PAGE]})
+#|                 for m in answer.get("matches") or []:
+#|                     added += local_db.add_history_match(conn, server_id=self._server_id, columns=answer["columns"], match=m)
+#|                 self._sleep(PAUSE_S)
+#|             with conn:
+#|                 conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+#|                              (_DONE_KEY, datetime.now(timezone.utc).isoformat(timespec="seconds")))
+#|             logger.info("local stats history: complete, %d older matches added", added)
+#|             return True
+#|         finally:
+#|             conn.close()
 #| ===== module: agent.local_db =====
 #| """agent/local_db.py -- the community's own copy of its match stats."""
 #| from __future__ import annotations
@@ -2084,6 +2234,38 @@ if __name__ == "__main__":
 #|                 "ON CONFLICT(id) DO UPDATE SET saved_at = excluded.saved_at, "
 #|                 "state_json = excluded.state_json",
 #|                 (now, json.dumps(state, separators=(",", ":"))))
+#| def add_history_match(conn: sqlite3.Connection, *, server_id: str | None, columns: dict[str, list[str]],
+#|                       match: dict[str, Any]) -> bool:
+#|     """Add one older match central sent (agent.history_sync), in one transaction. A match the file has is left"""
+#|     m, tables = match["match"], (("match_player", MATCH_PLAYER, _MP_SQL), ("kill_event", KILL_EVENT, _KE_SQL),
+#|                                  ("vehicle_session", VEHICLE_SESSION, _VS_SQL))
+#|     with conn:
+#|         cur = conn.execute(
+#|             """
+#|             INSERT INTO match (match_id, server_id, layer, game_mode, started_at, ended_at, duration_s,
+#|                                t1_faction, t2_faction, t1_tickets, t2_tickets, winner, snap_count, complete, updated_at)
+#|             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+#|             ON CONFLICT(match_id) DO NOTHING
+#|             """,
+#|             (m["id"], server_id, m["layer"], m["game_mode"], m["started_at"], m["ended_at"], m["duration_s"],
+#|              m["t1_faction"], m["t2_faction"], m["t1_tickets"], m["t2_tickets"], m["winner"], m["snap_count"], m["imported_at"]))
+#|         if cur.rowcount != 1:
+#|             return False
+#|         conn.executemany(
+#|             """
+#|             INSERT INTO player (eos_id, last_name, clan_tag, first_seen, last_seen) VALUES (?, ?, ?, ?, ?)
+#|             ON CONFLICT(eos_id) DO UPDATE SET
+#|                 last_name  = CASE WHEN COALESCE(player.last_name, '') = '' THEN excluded.last_name ELSE player.last_name END,
+#|                 first_seen = MIN(player.first_seen, excluded.first_seen),
+#|                 last_seen  = MAX(player.last_seen, excluded.last_seen)
+#|             """,
+#|             [(eos, name, tag, m["started_at"], m["started_at"]) for eos, name, tag in match["players"]])
+#|         for table, spec, sql in tables:
+#|             at = {name: i for i, name in enumerate(columns[table])}
+#|             order = [at.get(name) for name, _ in spec]
+#|             conn.executemany(sql, [(m["id"],) + tuple(None if i is None else _sql_value(row[i]) for i in order)
+#|                                    for row in match[table]])
+#|     return True
 #| def delete_match(conn: sqlite3.Connection, match_id: str) -> None:
 #|     """Drop a match and the saved accumulator (an abandoned empty lobby:"""
 #|     with conn:
@@ -2152,6 +2334,7 @@ if __name__ == "__main__":
 #|         self._matches = 0
 #|         self._last_write: float | None = None
 #|         self._inode: int | None = None
+#|         self.history = None          # agent.history_sync.HistorySync, while there may be older matches to add
 #|     # -- public ----------------------------------------------------------
 #|     def status(self) -> str:
 #|         """How the file is doing, as the header the pusher sends (X-Local-Stats): central shows it to the"""
@@ -2163,6 +2346,9 @@ if __name__ == "__main__":
 #|             parts += [f"matches={self._matches}", f"errors={self._errors}", f"open={int(self._acc is not None)}"]
 #|             if self._last_write is not None:
 #|                 parts.append(f"age={max(0, int(self._clock() - self._last_write))}")
+#|             progress = self.history.progress if self.history is not None else None
+#|             if progress is not None:
+#|                 parts += [f"histdone={progress[0]}", f"histtotal={progress[1]}"]
 #|             try:
 #|                 parts.append(f"bytes={self._path.stat().st_size}")
 #|             except OSError:
@@ -3381,7 +3567,7 @@ if __name__ == "__main__":
 #| # -----------------------------------------------------------------------
 #| _EMBEDDED_PUBLIC_KEY_B64 = "icsYlNSqhAir5GeHxnuou/czdXc9qnChGSBXBlyexiU="
 #| # Reported by the agent and compared against the manifest. Bump this on
-#| AGENT_VERSION = "0.87.30"
+#| AGENT_VERSION = "0.87.31"
 #| # Where packaged agents push snapshots + fetch manifests / offsets.
 #| _BAKED_PUSH_URL = "https://squadreplay.com"
 #| # How often the background updater checks. 5 min is the production
@@ -5241,6 +5427,13 @@ if __name__ == "__main__":
 #|         local_mirror = LocalMirror(args.local_db, server_id=args.agent_id)
 #|         import atexit
 #|         atexit.register(local_mirror.close)
+#|         # The matches from before this file existed, once, from central (agent/history_sync.py).
+#|         if pusher is not None:
+#|             from functools import partial
+#|             from agent.history_sync import HistorySync, fetch
+#|             local_mirror.history = HistorySync(args.local_db, server_id=args.agent_id,
+#|                                                ask=partial(fetch, args.push, args.agent_id, pusher.secret))
+#|             local_mirror.history.start()
 #|     # The day-by-day kill/wound log on this host (agent/event_log.py): kept for 24 h at most, and dropped when the game
 #|     event_log = None
 #|     if not args.no_event_log:
